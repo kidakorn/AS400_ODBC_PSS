@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# TypeScript
+dist/
+*.js.map
+
+# Environment
+.env
+.env.local
+.env.production
+
+# Logs
+logs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
