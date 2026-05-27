@@ -11,7 +11,8 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "node-odbc": "^0.2.10"
+    "dotenv": "^17.4.2",
+    "odbc": "^2.5.0"
   },
   "devDependencies": {
     "@types/node": "^25.9.1",
