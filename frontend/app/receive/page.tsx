@@ -1,42 +1,70 @@
+import { fetchAPI } from '@/lib/api';
+import { POHeader } from '@/lib/types';
 import Badge from '@/components/ui/Badge';
+import Link from 'next/link';
 
-const receives = [
-	{ no: 'RCV-0001', po: 'PO-0001', vendor: 'บริษัท A จำกัด', date: '27/05/2026', status: 'RECEIVED', by: 'สมชาย' },
-	{ no: 'RCV-0002', po: 'PO-0003', vendor: 'บริษัท C จำกัด', date: '25/05/2026', status: 'RECEIVED', by: 'มานะ' },
-];
+export const revalidate = 30;
 
-export default function ReceivePage() {
+export default async function ReceivePage() {
+	let orders: POHeader[] = [];
+
+	try {
+		orders = await fetchAPI<POHeader[]>('/api/receive');
+	} catch (err) {
+		console.error(err);
+	}
+
 	return (
 		<div className="space-y-4">
 			<div className="flex justify-between items-center">
-				<h3 className="font-semibold text-gray-700">รายการรับของเข้า</h3>
-				<button className="px-4 py-2 bg-blue-600 text-white text-sm rounded-lg hover:bg-blue-700">
-					+ บันทึกรับของ
-				</button>
+				<h3 className="font-semibold text-gray-700">Receive Items</h3>
 			</div>
+
 			<div className="bg-white rounded-xl border border-gray-200">
 				<table className="w-full text-sm">
 					<thead className="bg-gray-50 text-gray-500">
 						<tr>
-							<th className="px-6 py-3 text-left">เลขที่รับ</th>
-							<th className="px-6 py-3 text-left">อ้างอิง PO</th>
+							<th className="px-6 py-3 text-left">PO No.</th>
 							<th className="px-6 py-3 text-left">Vendor</th>
-							<th className="px-6 py-3 text-left">วันที่รับ</th>
-							<th className="px-6 py-3 text-left">ผู้รับ</th>
-							<th className="px-6 py-3 text-left">สถานะ</th>
+							<th className="px-6 py-3 text-left">Date</th>
+							<th className="px-6 py-3 text-right">Total Amount</th>
+							<th className="px-6 py-3 text-left">Status</th>
+							<th className="px-6 py-3 text-left">Action</th>
 						</tr>
 					</thead>
 					<tbody className="divide-y divide-gray-100">
-						{receives.map((r) => (
-							<tr key={r.no} className="hover:bg-gray-50">
-								<td className="px-6 py-3 font-medium text-blue-600">{r.no}</td>
-								<td className="px-6 py-3 text-blue-500">{r.po}</td>
-								<td className="px-6 py-3">{r.vendor}</td>
-								<td className="px-6 py-3 text-gray-500">{r.date}</td>
-								<td className="px-6 py-3">{r.by}</td>
-								<td className="px-6 py-3"><Badge status={r.status} /></td>
+						{orders.length === 0 ? (
+							<tr>
+								<td colSpan={6} className="px-6 py-8 text-center text-gray-400">
+									No pending receive
+								</td>
 							</tr>
-						))}
+						) : (
+							orders.map((o) => (
+								<tr key={o.PO_NO} className="hover:bg-gray-50">
+									<td className="px-6 py-3 font-medium text-blue-600">{o.PO_NO.trim()}</td>
+									<td className="px-6 py-3">{o.VENDOR_NAME.trim()}</td>
+									<td className="px-6 py-3 text-gray-500">{String(o.PO_DATE).slice(0, 10)}</td>
+									<td className="px-6 py-3 text-right font-medium">
+										{Number(o.TOTAL_AMT).toLocaleString()}
+									</td>
+									<td className="px-6 py-3"><Badge status={o.STATUS.trim()} /></td>
+									<td className="px-6 py-3">
+										{o.STATUS.trim() === 'APPROVED' && (
+											<Link
+												href={`/receive/new?poNo=${o.PO_NO.trim()}`}
+												className="text-xs text-green-600 hover:underline"
+											>
+												Receive
+											</Link>
+										)}
+										{o.STATUS.trim() === 'RECEIVED' && (
+											<span className="text-xs text-gray-400">Completed</span>
+										)}
+									</td>
+								</tr>
+							))
+						)}
 					</tbody>
 				</table>
 			</div>

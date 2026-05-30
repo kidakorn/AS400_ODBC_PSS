@@ -14,9 +14,9 @@ import {
 const menus = [
 	{ label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
 	{ label: 'Stock', href: '/stock', icon: Package },
-	{ label: 'เบิกของ', href: '/requisition', icon: ClipboardList },
-	{ label: 'ใบสั่งซื้อ', href: '/purchase-order', icon: ShoppingCart },
-	{ label: 'รับของเข้า', href: '/receive', icon: Truck },
+	{ label: 'Requisition', href: '/requisition', icon: ClipboardList },
+	{ label: 'Purchase Order', href: '/purchase-order', icon: ShoppingCart },
+	{ label: 'Receive', href: '/receive', icon: Truck },
 	{ label: 'Vendor', href: '/vendor', icon: Users },
 ];
 
@@ -38,8 +38,8 @@ export default function Sidebar() {
 							key={menu.href}
 							href={menu.href}
 							className={`flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm transition-colors ${active
-									? 'bg-blue-600 text-white'
-									: 'text-gray-400 hover:bg-gray-800 hover:text-white'
+								? 'bg-blue-600 text-white'
+								: 'text-gray-400 hover:bg-gray-800 hover:text-white'
 								}`}
 						>
 							<Icon size={18} />
