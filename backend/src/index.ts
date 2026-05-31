@@ -2,6 +2,13 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { getConnection } from './db';
+import { getCache, setCache, clearCache } from './cache';
+import {
+  issueRequisition,
+  returnRequisition,
+  approveRequisition,
+  receivePO,
+} from './procedures';
 
 dotenv.config();
 
@@ -16,59 +23,35 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', message: 'PSS Backend running' });
 });
 
-// Dashboard Summary
-app.get('/api/dashboard', async (req, res) => {
+// ===== STOCK =====
+app.get('/api/stock', async (req, res) => {
   try {
+    const cached = getCache('stock:all');
+    if (cached) return res.json(cached);
+
     const conn = await getConnection();
-
-    const todayReq = await conn.query(`
-      SELECT COUNT(*) AS TOTAL
-      FROM ${LIB}.REQ_HEADER
-      WHERE REQ_DATE = CURRENT_DATE
-    `) as any[];
-
-    const pendingReq = await conn.query(`
-      SELECT COUNT(*) AS TOTAL
-      FROM ${LIB}.REQ_HEADER
-      WHERE STATUS = 'PENDING'
-    `) as any[];
-
-    const lowStock = await conn.query(`
-      SELECT COUNT(*) AS TOTAL
-      FROM ${LIB}.ITEM_MASTER
-      WHERE QTY_ONHAND < QTY_MIN
-    `) as any[];
-
-    const recentReq = await conn.query(`
-      SELECT H.REQ_NO, H.REQ_DATE, H.REQ_BY,
-             H.DEPT, H.STATUS,
-             COUNT(D.LINE_NO) AS ITEM_COUNT
-      FROM ${LIB}.REQ_HEADER H
-      LEFT JOIN ${LIB}.REQ_DETAIL D ON H.REQ_NO = D.REQ_NO
-      GROUP BY H.REQ_NO, H.REQ_DATE, H.REQ_BY, H.DEPT, H.STATUS
-      ORDER BY H.REQ_DATE DESC
-      FETCH FIRST 5 ROWS ONLY
-    `) as any[];
-
+    const result = await conn.query(
+      `SELECT * FROM ${LIB}.ITEM_MASTER ORDER BY ITEM_CODE`
+    );
     await conn.close();
-    res.json({
-      todayReq: todayReq[0].TOTAL,
-      pendingReq: pendingReq[0].TOTAL,
-      lowStock: lowStock[0].TOTAL,
-      recentReq,
-    });
+    setCache('stock:all', result, 60); // cache 60 วินาที
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// ===== STOCK =====
-app.get('/api/stock', async (req, res) => {
+// GET stock alerts
+app.get('/api/stock/alerts', async (req, res) => {
   try {
     const conn = await getConnection();
-    const result = await conn.query(
-      `SELECT * FROM ${LIB}.ITEM_MASTER ORDER BY ITEM_CODE`
-    );
+    const result = await conn.query(`
+      SELECT A.*, I.ITEM_NAME
+      FROM ${LIB}.STOCK_ALERT A
+      LEFT JOIN ${LIB}.ITEM_MASTER I ON A.ITEM_CODE = I.ITEM_CODE
+      ORDER BY A.ALERT_DATE DESC
+      FETCH FIRST 20 ROWS ONLY
+    `);
     await conn.close();
     res.json(result);
   } catch (err) {
@@ -77,10 +60,11 @@ app.get('/api/stock', async (req, res) => {
 });
 
 // ===== REQUISITION =====
-
-// GET all
 app.get('/api/requisition', async (req, res) => {
   try {
+    const cached = getCache('req:all');
+    if (cached) return res.json(cached);
+
     const conn = await getConnection();
     const result = await conn.query(`
       SELECT H.REQ_NO, H.REQ_DATE, H.REQ_BY,
@@ -93,18 +77,20 @@ app.get('/api/requisition', async (req, res) => {
       ORDER BY H.REQ_DATE DESC
     `);
     await conn.close();
+    setCache('req:all', result, 30);
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-
-
-// GET single + detail
 app.get('/api/requisition/:reqNo', async (req, res) => {
   const { reqNo } = req.params;
   try {
+    const cacheKey = `req:${reqNo}`;
+    const cached = getCache(cacheKey);
+    if (cached) return res.json(cached);
+
     const conn = await getConnection();
     const header = await conn.query(
       `SELECT * FROM ${LIB}.REQ_HEADER WHERE REQ_NO = ?`, [reqNo]
@@ -117,13 +103,15 @@ app.get('/api/requisition/:reqNo', async (req, res) => {
       ORDER BY D.LINE_NO
     `, [reqNo]);
     await conn.close();
-    res.json({ header: (header as any[])[0], detail });
+
+    const data = { header: (header as any[])[0], detail };
+    setCache(cacheKey, data, 30);
+    res.json(data);
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// POST create
 app.post('/api/requisition', async (req, res) => {
   const { reqNo, reqDate, reqBy, dept, items } = req.body;
   try {
@@ -141,6 +129,7 @@ app.post('/api/requisition', async (req, res) => {
       `, [reqNo, i + 1, itemCode, qty]);
     }
     await conn.close();
+    clearCache('req:');
     res.json({ success: true, reqNo });
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -152,98 +141,60 @@ app.patch('/api/requisition/:reqNo/approve', async (req, res) => {
   const { reqNo } = req.params;
   const { approvedBy } = req.body;
   try {
-    const conn = await getConnection();
-    await conn.query(`
-      UPDATE ${LIB}.REQ_HEADER
-      SET STATUS = 'APPROVED', APPROVED_BY = ?
-      WHERE REQ_NO = ?
-    `, [approvedBy, reqNo]);
-    await conn.close();
+    await approveRequisition(reqNo, approvedBy ?? 'Admin');
+    clearCache('req:');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// PATCH issue — ตัด stock
+
+// PATCH issue
 app.patch('/api/requisition/:reqNo/issue', async (req, res) => {
   const { reqNo } = req.params;
   try {
-    const conn = await getConnection();
-    const items = await conn.query(
-      `SELECT ITEM_CODE, QTY_REQ FROM ${LIB}.REQ_DETAIL WHERE REQ_NO = ?`, [reqNo]
-    ) as any[];
-
-    for (const item of items) {
-      await conn.query(`
-        UPDATE ${LIB}.ITEM_MASTER
-        SET QTY_ONHAND = QTY_ONHAND - ?
-        WHERE ITEM_CODE = ?
-      `, [item.QTY_REQ, item.ITEM_CODE]);
-
-      await conn.query(`
-        UPDATE ${LIB}.REQ_DETAIL
-        SET QTY_ISSUE = QTY_REQ
-        WHERE REQ_NO = ? AND ITEM_CODE = ?
-      `, [reqNo, item.ITEM_CODE]);
-    }
-
-    await conn.query(`
-      UPDATE ${LIB}.REQ_HEADER SET STATUS = 'ISSUED' WHERE REQ_NO = ?
-    `, [reqNo]);
-
-    await conn.close();
+    await issueRequisition(reqNo);
+    clearCache('req:');
+    clearCache('stock:');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// PATCH return — คืน stock
+// PATCH return
 app.patch('/api/requisition/:reqNo/return', async (req, res) => {
   const { reqNo } = req.params;
   try {
-    const conn = await getConnection();
-    const items = await conn.query(
-      `SELECT ITEM_CODE, QTY_ISSUE FROM ${LIB}.REQ_DETAIL WHERE REQ_NO = ?`, [reqNo]
-    ) as any[];
-
-    for (const item of items) {
-      await conn.query(`
-        UPDATE ${LIB}.ITEM_MASTER
-        SET QTY_ONHAND = QTY_ONHAND + ?
-        WHERE ITEM_CODE = ?
-      `, [item.QTY_ISSUE, item.ITEM_CODE]);
-    }
-
-    await conn.query(`
-      UPDATE ${LIB}.REQ_HEADER SET STATUS = 'RETURNED' WHERE REQ_NO = ?
-    `, [reqNo]);
-
-    await conn.close();
+    await returnRequisition(reqNo);
+    clearCache('req:');
+    clearCache('stock:');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// ===== VENDOR =====
 
-// GET all
+// ===== VENDOR =====
 app.get('/api/vendor', async (req, res) => {
   try {
+    const cached = getCache('vendor:all');
+    if (cached) return res.json(cached);
+
     const conn = await getConnection();
     const result = await conn.query(
       `SELECT * FROM ${LIB}.VENDOR_MASTER ORDER BY VENDOR_CODE`
     );
     await conn.close();
+    setCache('vendor:all', result, 300); // cache 5 นาที
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// GET single
 app.get('/api/vendor/:vendorCode', async (req, res) => {
   const { vendorCode } = req.params;
   try {
@@ -259,24 +210,23 @@ app.get('/api/vendor/:vendorCode', async (req, res) => {
   }
 });
 
-// POST create
 app.post('/api/vendor', async (req, res) => {
   const { vendorCode, vendorName, contact, phone, email, address } = req.body;
   try {
     const conn = await getConnection();
     await conn.query(`
-      INSERT INTO ${LIB}.VENDOR_MASTER 
+      INSERT INTO ${LIB}.VENDOR_MASTER
         (VENDOR_CODE, VENDOR_NAME, CONTACT, PHONE, EMAIL, ADDRESS)
       VALUES (?, ?, ?, ?, ?, ?)
     `, [vendorCode, vendorName, contact, phone, email, address]);
     await conn.close();
+    clearCache('vendor:');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// PUT update
 app.put('/api/vendor/:vendorCode', async (req, res) => {
   const { vendorCode } = req.params;
   const { vendorName, contact, phone, email, address } = req.body;
@@ -288,13 +238,13 @@ app.put('/api/vendor/:vendorCode', async (req, res) => {
       WHERE VENDOR_CODE = ?
     `, [vendorName, contact, phone, email, address, vendorCode]);
     await conn.close();
+    clearCache('vendor:');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// DELETE
 app.delete('/api/vendor/:vendorCode', async (req, res) => {
   const { vendorCode } = req.params;
   try {
@@ -303,6 +253,7 @@ app.delete('/api/vendor/:vendorCode', async (req, res) => {
       `DELETE FROM ${LIB}.VENDOR_MASTER WHERE VENDOR_CODE = ?`, [vendorCode]
     );
     await conn.close();
+    clearCache('vendor:');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -310,10 +261,11 @@ app.delete('/api/vendor/:vendorCode', async (req, res) => {
 });
 
 // ===== PURCHASE ORDER =====
-
-// GET all
 app.get('/api/purchase-order', async (req, res) => {
   try {
+    const cached = getCache('po:all');
+    if (cached) return res.json(cached);
+
     const conn = await getConnection();
     const result = await conn.query(`
       SELECT H.PO_NO, H.PO_DATE, H.VENDOR_CODE,
@@ -327,16 +279,20 @@ app.get('/api/purchase-order', async (req, res) => {
       ORDER BY H.PO_DATE DESC
     `);
     await conn.close();
+    setCache('po:all', result, 30);
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// GET single
 app.get('/api/purchase-order/:poNo', async (req, res) => {
   const { poNo } = req.params;
   try {
+    const cacheKey = `po:${poNo}`;
+    const cached = getCache(cacheKey);
+    if (cached) return res.json(cached);
+
     const conn = await getConnection();
     const header = await conn.query(`
       SELECT H.*, V.VENDOR_NAME
@@ -352,25 +308,25 @@ app.get('/api/purchase-order/:poNo', async (req, res) => {
       ORDER BY D.LINE_NO
     `, [poNo]) as any[];
     await conn.close();
+
     if (header.length === 0) return res.status(404).json({ error: 'Not found' });
-    res.json({ header: header[0], detail });
+    const data = { header: header[0], detail };
+    setCache(cacheKey, data, 30);
+    res.json(data);
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// POST create
 app.post('/api/purchase-order', async (req, res) => {
   const { poNo, poDate, vendorCode, remark, items } = req.body;
   try {
     const conn = await getConnection();
-
     const totalAmt = items.reduce(
       (sum: number, i: any) => sum + i.qty * i.unitPrice, 0
     );
-
     await conn.query(`
-      INSERT INTO ${LIB}.PO_HEADER 
+      INSERT INTO ${LIB}.PO_HEADER
         (PO_NO, PO_DATE, VENDOR_CODE, STATUS, TOTAL_AMT, REMARK)
       VALUES (?, ?, ?, 'DRAFT', ?, ?)
     `, [poNo, poDate, vendorCode, totalAmt, remark]);
@@ -383,15 +339,14 @@ app.post('/api/purchase-order', async (req, res) => {
         VALUES (?, ?, ?, ?, ?, 0)
       `, [poNo, i + 1, itemCode, qty, unitPrice]);
     }
-
     await conn.close();
+    clearCache('po:');
     res.json({ success: true, poNo });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// PATCH approve
 app.patch('/api/purchase-order/:poNo/approve', async (req, res) => {
   const { poNo } = req.params;
   try {
@@ -400,6 +355,7 @@ app.patch('/api/purchase-order/:poNo/approve', async (req, res) => {
       UPDATE ${LIB}.PO_HEADER SET STATUS = 'APPROVED' WHERE PO_NO = ?
     `, [poNo]);
     await conn.close();
+    clearCache('po:');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -407,10 +363,11 @@ app.patch('/api/purchase-order/:poNo/approve', async (req, res) => {
 });
 
 // ===== RECEIVE =====
-
-// GET all
 app.get('/api/receive', async (req, res) => {
   try {
+    const cached = getCache('receive:all');
+    if (cached) return res.json(cached);
+
     const conn = await getConnection();
     const result = await conn.query(`
       SELECT H.PO_NO, H.PO_DATE, H.VENDOR_CODE,
@@ -421,43 +378,72 @@ app.get('/api/receive', async (req, res) => {
       ORDER BY H.PO_DATE DESC
     `);
     await conn.close();
+    setCache('receive:all', result, 30);
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-// POST receive items — บวก stock + อัพเดท PO
+// POST receive
 app.post('/api/receive', async (req, res) => {
   const { poNo, items } = req.body;
   try {
+    await receivePO(poNo, items);
+    clearCache('po:');
+    clearCache('receive:');
+    clearCache('stock:');
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// ===== DASHBOARD =====
+app.get('/api/dashboard', async (req, res) => {
+  try {
+    const cached = getCache('dashboard');
+    if (cached) return res.json(cached);
+
     const conn = await getConnection();
 
-    for (const item of items) {
-      // บวก stock
-      await conn.query(`
-        UPDATE ${LIB}.ITEM_MASTER
-        SET QTY_ONHAND = QTY_ONHAND + ?
-        WHERE ITEM_CODE = ?
-      `, [item.qtyReceive, item.itemCode]);
+    const todayReq = await conn.query(`
+      SELECT COUNT(*) AS TOTAL FROM ${LIB}.REQ_HEADER
+      WHERE REQ_DATE = CURRENT_DATE
+    `) as any[];
 
-      // อัพเดท QTY_RECEIVE ใน PO_DETAIL
-      await conn.query(`
-        UPDATE ${LIB}.PO_DETAIL
-        SET QTY_RECEIVE = QTY_RECEIVE + ?
-        WHERE PO_NO = ? AND ITEM_CODE = ?
-      `, [item.qtyReceive, poNo, item.itemCode]);
-    }
+    const pendingReq = await conn.query(`
+      SELECT COUNT(*) AS TOTAL FROM ${LIB}.REQ_HEADER
+      WHERE STATUS = 'PENDING'
+    `) as any[];
 
-    // อัพเดท PO status → RECEIVED
-    await conn.query(`
-      UPDATE ${LIB}.PO_HEADER
-      SET STATUS = 'RECEIVED'
-      WHERE PO_NO = ?
-    `, [poNo]);
+    const lowStock = await conn.query(`
+      SELECT COUNT(*) AS TOTAL FROM ${LIB}.ITEM_MASTER
+      WHERE QTY_ONHAND < QTY_MIN
+    `) as any[];
+
+    const recentReq = await conn.query(`
+      SELECT H.REQ_NO, H.REQ_DATE, H.REQ_BY,
+             H.DEPT, H.STATUS,
+             COUNT(D.LINE_NO) AS ITEM_COUNT
+      FROM ${LIB}.REQ_HEADER H
+      LEFT JOIN ${LIB}.REQ_DETAIL D ON H.REQ_NO = D.REQ_NO
+      GROUP BY H.REQ_NO, H.REQ_DATE, H.REQ_BY, H.DEPT, H.STATUS
+      ORDER BY H.REQ_DATE DESC
+      FETCH FIRST 5 ROWS ONLY
+    `) as any[];
 
     await conn.close();
-    res.json({ success: true });
+
+    const data = {
+      todayReq: todayReq[0].TOTAL,
+      pendingReq: pendingReq[0].TOTAL,
+      lowStock: lowStock[0].TOTAL,
+      recentReq,
+    };
+
+    setCache('dashboard', data, 60);
+    res.json(data);
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }

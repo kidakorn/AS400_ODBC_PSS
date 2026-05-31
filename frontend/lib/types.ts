@@ -53,3 +53,12 @@ export type PODetail = {
   UNIT_PRICE: number;
   QTY_RECEIVE: number;
 };
+
+export type StockAlert = {
+  ALERT_ID: number;
+  ITEM_CODE: string;
+  ITEM_NAME: string;
+  QTY_ONHAND: number;
+  QTY_MIN: number;
+  ALERT_DATE: string;
+};
