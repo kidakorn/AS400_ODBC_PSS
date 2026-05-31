@@ -3,21 +3,18 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-	LayoutDashboard,
-	Package,
-	ClipboardList,
-	ShoppingCart,
-	Truck,
-	Users,
+	LayoutDashboard, Package, ClipboardList,
+	ShoppingCart, Truck, Users, BookOpen,
 } from 'lucide-react';
 
 const menus = [
-	{ label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
-	{ label: 'Stock', href: '/stock', icon: Package },
-	{ label: 'Requisition', href: '/requisition', icon: ClipboardList },
-	{ label: 'Purchase Order', href: '/purchase-order', icon: ShoppingCart },
-	{ label: 'Receive', href: '/receive', icon: Truck },
-	{ label: 'Vendor', href: '/vendor', icon: Users },
+  { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+  { label: 'Stock', href: '/stock', icon: Package },
+  { label: 'Requisition', href: '/requisition', icon: ClipboardList },
+  { label: 'Purchase Order', href: '/purchase-order', icon: ShoppingCart },
+  { label: 'Receive', href: '/receive', icon: Truck },
+  { label: 'Vendor', href: '/vendor', icon: Users },
+  { label: 'Help Guide', href: '/help', icon: BookOpen },
 ];
 
 export default function Sidebar() {
